@@ -1013,6 +1013,8 @@ if st.session_state.synced and st.session_state.raw_synced and st.session_state.
             )
             if lag_giro_sagital is not None:
                 st.caption(f"⏱️ Sincronização por velocidade angular: atraso encontrado = {lag_giro_sagital:+.2f}s (correlação r={corr_giro:.3f}) — aplicado só no cálculo sagital do giroscópio, abaixo.")
+            elif corr_giro is not None:
+                st.caption(f"⚠️ Correlação encontrada fraca demais pra confiar (r={corr_giro:.3f}, abaixo de 0,5) — esse refinamento provavelmente pioraria a sincronização em vez de ajudar, então foi ignorado automaticamente. Usando a sincronização normal do app.")
             else:
                 st.caption("⚠️ Não deu pra estimar o atraso por velocidade angular (dados insuficientes na janela de calibração) — usando a sincronização normal do app.")
 
@@ -1021,6 +1023,20 @@ if st.session_state.synced and st.session_state.raw_synced and st.session_state.
             if serie is None:
                 return
             amplitude = float(np.nanmax(serie) - np.nanmin(serie))
+
+            with st.expander(f"🔍 Ver curva do método alt. — {nome} (mesmo se a amplitude der implausível)", expanded=(amplitude > 150)):
+                fig_dbg = go.Figure()
+                fig_dbg.add_trace(go.Scatter(x=x_axis[:len(serie)], y=serie, mode="lines", name=nome, line=dict(color="#C1541C")))
+                fig_dbg.add_vrect(x0=t_calib_ini, x1=t_calib_fim, fillcolor="red", opacity=0.08, line_width=0)
+                for (ts, te) in (trials or []):
+                    fig_dbg.add_vline(x=te, line=dict(color="gray", width=0.5, dash="dot"))
+                fig_dbg.update_layout(height=280, margin=dict(l=10, r=10, t=20, b=10), xaxis_title="Tempo (s)", yaxis_title="Ângulo (°)")
+                st.plotly_chart(fig_dbg, use_container_width=True)
+                idx_max = int(np.nanargmax(serie)) if np.any(~np.isnan(serie)) else None
+                idx_min = int(np.nanargmin(serie)) if np.any(~np.isnan(serie)) else None
+                if idx_max is not None and idx_min is not None:
+                    st.caption(f"Pico máximo: {serie[idx_max]:.1f}° em t={x_axis[idx_max]:.1f}s · Pico mínimo: {serie[idx_min]:.1f}° em t={x_axis[idx_min]:.1f}s · (linhas pontilhadas cinza = fronteiras entre ciclos)")
+
             if amplitude > 150:
                 st.error(f"❌ {nome} ficou com amplitude de {amplitude:.0f}° — isso não é fisiologicamente plausível pra esse teste. A janela de calibração provavelmente está cortando no meio do platô/movimento (não cobrindo o trecho estável inteiro), ou o eixo do giroscópio está errado. Ajuste as janelas acima olhando o gráfico bruto abaixo — alargue a 'janela de calibração' até cobrir o trecho INTEIRO e estável do movimento de referência. Mantendo o método antigo pra essa curva por enquanto.")
                 return False

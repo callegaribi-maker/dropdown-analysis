@@ -1268,7 +1268,8 @@ def angular_velocity_from_angle(angle: np.ndarray | None, x_axis: np.ndarray) ->
 
 def estimate_gyro_lag(kinem_velocity: np.ndarray | None, gyro_velocity: np.ndarray | None,
                       x_axis: np.ndarray, t_start: float, t_end: float,
-                      max_lag: float = 3.0, lag_step: float = 0.01) -> tuple:
+                      max_lag: float = 3.0, lag_step: float = 0.01,
+                      min_corr: float | None = 0.5) -> tuple:
     """
     Acha o atraso (segundos) que maximiza a correlação entre a velocidade
     angular da cinemática (kinem_velocity, já derivada) e a velocidade
@@ -1281,8 +1282,23 @@ def estimate_gyro_lag(kinem_velocity: np.ndarray | None, gyro_velocity: np.ndarr
     Positivo = giroscópio precisa ser adiantado nesse tanto pra alinhar
     (equivalente a: o celular estava atrasado em relação à cinemática).
 
+    min_corr: correlação mínima pra aceitar o atraso encontrado (padrão
+    0.5). Sem essa trava, a função sempre devolve o MELHOR atraso
+    encontrado na busca, mesmo quando essa "melhor" correlação é fraca
+    (ex.: r=0.15, quase ruído) — nesse caso o atraso devolvido não
+    significa sincronização de verdade, só o pico mais alto entre opções
+    todas ruins, e aplicá-lo pode piorar a integração em vez de ajudar
+    (visto na prática: um lag mal estimado deslocou a janela de
+    calibração o suficiente pra integração nunca atingir o ângulo
+    verdadeiro). Com a trava, se a melhor correlação não passar de
+    min_corr, retorna (None, melhor_correlacao_mesmo_assim) — o None
+    sinaliza pro chamador não aplicar nenhum deslocamento extra, mas a
+    correlação ainda vem no retorno pra exibir o motivo na tela. Passe
+    None pra desligar a trava e manter o comportamento antigo.
+
     Retorna (melhor_atraso, melhor_correlacao), ou (None, None) se não
-    der pra calcular (dados insuficientes na janela).
+    der pra calcular (dados insuficientes na janela), ou (None,
+    melhor_correlacao) se a trava de min_corr rejeitar o resultado.
     """
     if kinem_velocity is None or gyro_velocity is None:
         return None, None
@@ -1312,6 +1328,8 @@ def estimate_gyro_lag(kinem_velocity: np.ndarray | None, gyro_velocity: np.ndarr
             melhor_atraso = float(atraso)
     if melhor_atraso is None:
         return None, None
+    if min_corr is not None and melhor_corr < min_corr:
+        return None, melhor_corr
     return melhor_atraso, melhor_corr
 
 

@@ -57,6 +57,7 @@ from signal_utils import (
     knee_angle_frontal_functional,
     linear_detrend_between,
     calibrate_two_point,
+    recalibrate_by_checkpoints,
     gyro_relative_velocity,
     angular_velocity_from_angle,
     estimate_gyro_lag,
@@ -992,6 +993,12 @@ if st.session_state.synced and st.session_state.raw_synced and st.session_state.
         eixo_sagital_gyro = st.selectbox("Eixo bruto do giroscópio p/ sagital", ["Z", "Y", "X"], index=0, key="ma_eixo_sagital")
         eixo_frontal_gyro = st.selectbox("Eixo bruto do giroscópio p/ frontal", ["X", "Y", "Z"], index=0, key="ma_eixo_frontal")
 
+        usar_recalibracao_ciclo = st.checkbox(
+            "Recalibrar a cada ciclo (corrige deriva residual usando os instantes parado entre repetições)",
+            value=True, key="ma_recalib_ciclo",
+            help="Giroscópio integrado sozinho (sem acelerômetro) 'anda' com o tempo — o zero medido no início da gravação deixa de valer depois de várias repetições. Esta opção usa os instantes em que a pessoa fica parada, em pé, ENTRE uma repetição e outra (que deveriam fisicamente voltar pra perto de 0°) como âncoras extras, e interpola o erro medido ponto a ponto — resetando a deriva a cada ciclo, em vez de confiar numa única calibração lá no começo.",
+        )
+
         usar_sync_giro = st.checkbox(
             "Refinar sincronização comparando velocidade angular (giroscópio vs. cinemática)",
             value=True, key="ma_usar_sync_giro",
@@ -1025,7 +1032,7 @@ if st.session_state.synced and st.session_state.raw_synced and st.session_state.
                 x_axis=x_axis, lag_seconds=lag_giro_sagital,
             )
             if angulo_sagital_bruto is not None:
-                angle_phone_sagital_alt, v0_sag, v1_sag = calibrate_two_point(
+                angle_phone_sagital_alt, v0_sag, v1_sag, sinal_invertido_sag = calibrate_two_point(
                     angulo_sagital_bruto, x_axis, t_neutro_ini, t_neutro_fim, t_calib_ini, t_calib_fim,
                     val0=0.0, val1=angulo_calib_sagital_alt,
                 )
@@ -1033,6 +1040,34 @@ if st.session_state.synced and st.session_state.raw_synced and st.session_state.
                     st.error("❌ Não deu pra calibrar o sagital (alt.) — não há dados suficientes numa das duas janelas. Mantendo o método antigo.")
                 else:
                     st.caption(f"📐 Celular sagital (alt.): postura neutra = {v0_sag:.1f}° bruto → 0°; janela de calibração = {v1_sag:.1f}° bruto → {angulo_calib_sagital_alt:.0f}°.")
+                    if sinal_invertido_sag:
+                        st.warning(
+                            f"🔁 O sinal bruto do giroscópio nessa gravação se moveu na direção OPOSTA à esperada "
+                            f"na janela de calibração (deu {v1_sag:.1f}°, quando o esperado era um valor positivo, "
+                            f"perto de {angulo_calib_sagital_alt:.0f}°) — provavelmente o celular foi montado em "
+                            f"orientação diferente de outras gravações. Detectei isso automaticamente e já "
+                            f"inverti a direção antes de calibrar, pra não deixar o ganho ficar negativo (o que "
+                            f"inverteria a curva inteira, inclusive fora da janela de calibração)."
+                        )
+
+                    if usar_recalibracao_ciclo:
+                        checkpoints_sag = [(t_neutro_ini + t_neutro_fim) / 2]
+                        if trials:
+                            checkpoints_sag += [b for (_, b) in trials[:-1]]
+                        angle_phone_sagital_recal, pontos_recal_sag = recalibrate_by_checkpoints(
+                            angle_phone_sagital_alt, x_axis, checkpoints_sag, target_value=0.0,
+                        )
+                        if len(pontos_recal_sag) >= 2:
+                            maior_erro = max(abs(e) for _, e in pontos_recal_sag)
+                            st.caption(
+                                f"🔄 Recalibração por ciclo: {len(pontos_recal_sag)} instantes 'parado entre repetições' "
+                                f"usados como âncora de 0° (maior erro de deriva encontrado antes da correção: "
+                                f"{maior_erro:.1f}°)."
+                            )
+                            angle_phone_sagital_alt = angle_phone_sagital_recal
+                        else:
+                            st.caption("⚠️ Poucos ciclos detectados pra recalibração por ciclo (precisa de pelo menos 2 instantes 'entre repetições') — mantendo só a calibração original.")
+
                     if _checa_faixa("Celular sagital (alt.)", angle_phone_sagital_alt):
                         angle_phone_sagital = angle_phone_sagital_alt
 

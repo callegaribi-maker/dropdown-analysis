@@ -1358,6 +1358,60 @@ def linear_detrend_between(series: np.ndarray | None, x_axis: np.ndarray,
     return y
 
 
+def recalibrate_by_checkpoints(series: np.ndarray | None, x_axis: np.ndarray,
+                               checkpoints: list, target_value: float = 0.0,
+                               win: float = 0.4, min_checkpoints: int = 2) -> tuple:
+    """
+    Corrige deriva residual de um ângulo obtido por integração pura de
+    giroscópio usando vários pontos de referência ao longo da gravação,
+    não só dois — tipicamente os instantes em que a pessoa está parada,
+    em pé, ENTRE uma repetição e outra (que deveriam fisicamente voltar
+    pra perto de 'target_value', já que é a mesma postura toda vez).
+
+    Diferente de linear_detrend_between (uma reta única do início ao
+    fim), aqui o "erro" medido em cada checkpoint é interpolado
+    LINEARMENTE PONTO A PONTO (uma linha poligonal, não uma reta só) e
+    subtraído do sinal — resetando o drift a cada ciclo em vez de deixar
+    acumular a gravação inteira. Fora do primeiro/último checkpoint, o
+    erro é mantido constante (igual ao checkpoint mais próximo), não
+    extrapolado.
+
+    checkpoints: lista de instantes (s) a usar como âncora de zero —
+    tipicamente as bordas entre trials (detect_trial_windows), ou os
+    pontos médios entre o fim de uma repetição e o início da próxima.
+    win: meia-largura (s) da janela em torno de cada checkpoint usada
+    pra medir o valor bruto ali (igual ref_window de linear_detrend_between).
+    min_checkpoints: mínimo de checkpoints com dado válido pra aplicar a
+    correção — com menos que isso, não há informação suficiente pra uma
+    correção ponto-a-ponto (cai pra devolver a série sem mudar).
+
+    Retorna (serie_corrigida, lista_de_(tempo,erro_medido)_usados) — o
+    segundo item é só pra exibir/depurar; se não der pra corrigir,
+    retorna a série original e lista vazia.
+    """
+    if series is None or not checkpoints:
+        return series, []
+    n = min(len(series), len(x_axis))
+    x = x_axis[:n]
+    y = series[:n].copy()
+
+    pontos = []
+    for cp in sorted(checkpoints):
+        erro = compute_mean(y, x, cp - win, cp + win)
+        if erro is not None:
+            pontos.append((float(cp), float(erro) - target_value))
+
+    if len(pontos) < min_checkpoints:
+        return series, pontos
+
+    tempos_cp = np.array([p[0] for p in pontos])
+    erros_cp = np.array([p[1] for p in pontos])
+    # np.interp já mantém constante fora da faixa (sem extrapolar) por padrão.
+    tendencia = np.interp(x, tempos_cp, erros_cp)
+    y_corrigida = y - tendencia
+    return y_corrigida, pontos
+
+
 def knee_angle_gyro_relative_integration(thigh_gyro: pd.DataFrame | None, shank_gyro: pd.DataFrame | None,
                                          fs: float, axis: str = "Z", lowpass_hz: float | None = 5.0,
                                          sign: float = -1.0, x_axis: np.ndarray | None = None,
@@ -1399,25 +1453,51 @@ def knee_angle_gyro_relative_integration(thigh_gyro: pd.DataFrame | None, shank_
 
 def calibrate_two_point(series: np.ndarray | None, x_axis: np.ndarray,
                         t0_start: float, t0_end: float, t1_start: float, t1_end: float,
-                        val0: float = 0.0, val1: float = 90.0) -> tuple:
+                        val0: float = 0.0, val1: float = 90.0,
+                        auto_sign: bool = True) -> tuple:
     """
     Transformação linear de 2 pontos: a média de 'series' na janela
     [t0_start,t0_end] passa a valer val0, e a média em [t1_start,t1_end]
     passa a valer val1 — corrige viés E ganho juntos (ao contrário de um
     offset simples, que só corrige viés).
 
-    Retorna (serie_calibrada, valor_bruto_ponto0, valor_bruto_ponto1) —
-    os dois últimos são só pra exibir na tela; se não der pra calibrar
-    (dados insuficientes ou os dois pontos iguais), retorna a série sem
-    mudar e (None, None).
+    auto_sign: se True (padrão), detecta quando o sinal bruto se move na
+    direção OPOSTA à esperada (ex.: v1 sai negativo quando val1 é
+    positivo — comum quando o celular foi montado em orientação diferente
+    de um participante pro outro) e reflete a série em torno de v0 antes
+    de calibrar. Sem isso, o ganho calculado sairia negativo e inverteria
+    o sinal da curva INTEIRA (inclusive deriva/drift fora da janela de
+    calibração, amplificando erros em vez de só corrigir a escala). Com a
+    correção, o ganho final fica sempre positivo (mesma direção
+    anatômica esperada), só a magnitude muda conforme os dados.
+
+    Retorna (serie_calibrada, valor_bruto_ponto0, valor_bruto_ponto1,
+    sinal_foi_invertido) — os dois do meio são só pra exibir na tela; se
+    não der pra calibrar (dados insuficientes ou os dois pontos iguais),
+    retorna a série sem mudar e (None, None, False).
     """
     v0 = compute_mean(series, x_axis, t0_start, t0_end)
     v1 = compute_mean(series, x_axis, t1_start, t1_end)
     if v0 is None or v1 is None or v1 == v0:
-        return series, v0, v1
-    ganho = (val1 - val0) / (v1 - v0)
-    calibrado = (series - v0) * ganho + val0
-    return calibrado, v0, v1
+        return series, v0, v1, False
+
+    sinal_invertido = False
+    serie_usada = series
+    v1_usado = v1
+    if auto_sign and val1 != val0:
+        sinal_esperado = np.sign(val1 - val0)
+        sinal_real = np.sign(v1 - v0)
+        if sinal_real != 0 and sinal_real != sinal_esperado:
+            # Reflete a série em torno de v0 — inverte a direção do
+            # movimento bruto, preservando a magnitude, sem deixar o
+            # ganho ficar negativo (que inverteria tudo, não só a escala).
+            serie_usada = 2 * v0 - series
+            v1_usado = 2 * v0 - v1
+            sinal_invertido = True
+
+    ganho = (val1 - val0) / (v1_usado - v0)
+    calibrado = (serie_usada - v0) * ganho + val0
+    return calibrado, v0, v1, sinal_invertido
 
 
 def knee_angle_frontal_functional(vetor_coxa: np.ndarray, vetor_perna: np.ndarray, x_axis: np.ndarray,

@@ -219,8 +219,16 @@ def _modo_validacao(pasta, n_rep, fator, orient_padrao, lado):
         else:
             qual.append(("Sincronização do L5 (acelerômetro × giroscópio)", f"diferença {q5['concordancia_s']:.2f} s, r = {q5['corr']:.2f}", True))
             reps = reps.merge(l5["linhas"], on="t", how="left")
+    # sinais para conferir a sincronização: velocidade angular do segmento (cinemetria) × celular alinhado
+    coxa_f = (perna, coxa) if o["trocado"] else (coxa, perna)
+    sinc = {}
+    for seg, files, wref in [("Coxa", coxa_f[0], K["w_th"]), ("Perna", coxa_f[1], K["w_sh"])]:
+        tp_, _, G_ = pl.load_phone(*files); lag_ = o["lags"][seg.lower()][0]
+        Gi_ = np.column_stack([np.interp(t + lag_, tp_, G_[:, i], left=np.nan, right=np.nan) for i in range(3)])
+        sinc[seg] = dict(ref=pl.lp(np.nan_to_num(wref), 3), cel=pl.lp(np.nan_to_num(np.degrees(np.linalg.norm(Gi_, axis=1))), 3),
+                         ref_nome="cinemetria (velocidade angular do segmento)", atraso=lag_)
     serie = dict(t=t, valid=v, flex_kinem_bruto=K["flex"], flex_cel_bruto=P["flex"], flex_kinem=kf, flex_cel=pfc,
-                 valgo_kinem=kv, valgo_cel=pv, incl_kinem=ks, incl_cel=ps, plat=K["plat"])
+                 valgo_kinem=kv, valgo_cel=pv, incl_kinem=ks, incl_cel=ps, plat=K["plat"], sinc=sinc)
     return reps, qual, serie, l5
 
 
@@ -293,7 +301,10 @@ def _modo_so_celular(pasta, n_rep, fator, orient_padrao, lado):
         else:
             qual.append(("Sincronização do L5 (acelerômetro × giroscópio)", f"diferença {q5['concordancia_s']:.2f} s", True))
             reps = reps.merge(l5["linhas"], on="t", how="left")
-    serie = dict(t=t, valid=v, flex_cel_bruto=knee, flex_cel=kz, plat=plat)
+    sinc = {"Perna × coxa": dict(ref=pl.lp(np.degrees(np.linalg.norm(G1, axis=1)), 3),
+                                 cel=pl.lp(np.degrees(np.linalg.norm(G2i, axis=1)), 3),
+                                 ref_nome="celular da coxa (velocidade angular)", atraso=lag)}
+    serie = dict(t=t, valid=v, flex_cel_bruto=knee, flex_cel=kz, plat=plat, sinc=sinc)
     return reps, qual, serie, l5
 
 
@@ -323,8 +334,103 @@ def analisar(pasta: str, n_rep: int = 4, fator: float = FATOR_PADRAO, l5_orienta
                 linha["Diferença média (celular − cinemetria)"] = (u[col] - u[kcol]).mean()
             linha["Faixa no estudo piloto"] = REFERENCIA_PILOTO.get(nome, "")
             resumo.append(linha)
-    return dict(modo=modo, repeticoes=reps, qualidade=qual, resumo=pd.DataFrame(resumo), serie=serie, l5=l5,
-                parametros=dict(n_rep=n_rep, fator=fator, l5_orientacao_padrao=l5_orientacao_padrao, lado=lado))
+    res = dict(modo=modo, repeticoes=reps, qualidade=qual, resumo=pd.DataFrame(resumo), serie=serie, l5=l5,
+               parametros=dict(n_rep=n_rep, fator=fator, l5_orientacao_padrao=l5_orientacao_padrao, lado=lado))
+    res["fases"], res["fases_resumo"] = fases(res)
+    return res
+
+
+# ───────────────────────────────────────────────────────────── fases: preparo, descida, subida
+LIMIAR_FASE = 0.10   # início da descida / fim da subida = 10% da excursão acima do vale
+
+
+def _limites_fase(t, s, tp, t_prev, t_next):
+    """Início da descida, pico e fim da subida de uma repetição, pela curva de flexão `s`."""
+    lim_a = max(tp - 3.5, (t_prev + tp) / 2 if t_prev is not None else tp - 3.5)
+    lim_b = min(tp + 3.5, (tp + t_next) / 2 if t_next is not None else tp + 3.5)
+    wa = (t >= lim_a) & (t <= tp); wb = (t >= tp) & (t <= lim_b)
+    ip = np.where(t >= tp)[0][0]
+    ia = np.where(wa)[0][np.nanargmin(s[wa])]; ib = np.where(wb)[0][np.nanargmin(s[wb])]
+    thr_a = s[ia] + LIMIAR_FASE * (s[ip] - s[ia]); thr_b = s[ib] + LIMIAR_FASE * (s[ip] - s[ib])
+    seg_a = np.where((np.arange(len(t)) >= ia) & (np.arange(len(t)) <= ip) & (s <= thr_a))[0]
+    seg_b = np.where((np.arange(len(t)) >= ip) & (np.arange(len(t)) <= ib) & (s <= thr_b))[0]
+    i_ini = seg_a[-1] if len(seg_a) else ia
+    i_fim = seg_b[0] if len(seg_b) else ib
+    return i_ini, ip, i_fim
+
+
+def fases(res: dict):
+    """Divide cada repetição usada em preparo (parado antes da descida), descida e subida."""
+    s_, reps, l5 = res["serie"], res["repeticoes"], res["l5"]
+    t = s_["t"]; tem_k = "flex_kinem" in s_
+    sref = s_["flex_kinem"] if tem_k else s_["flex_cel"]      # tempos das fases pela referência disponível
+    scel = s_["flex_cel"]
+    todas = reps.t.values
+    linhas = []
+    fim_anterior = None
+    for i, r in reps.iterrows():
+        t_prev = todas[i - 1] if i > 0 else None; t_next = todas[i + 1] if i + 1 < len(todas) else None
+        i_ini, ip, i_fim = _limites_fase(t, sref, r.t, t_prev, t_next)
+        if not r.usada:
+            fim_anterior = t[i_fim]; continue
+        t_ini, t_pk, t_fim = t[i_ini], t[ip], t[i_fim]
+        # preparo: trecho contínuo, antes do início, com a flexão abaixo do limiar (no máximo 3 s)
+        j = i_ini
+        while j > 0 and t[j - 1] >= t_ini - 3.0 and sref[j - 1] <= sref[i_ini] + 0.5:
+            j -= 1
+        t_prep = max(t[j], fim_anterior if fim_anterior is not None else t[j])
+        cel_ini, cel_pk, cel_fim = _limites_fase(t, scel, r.t, t_prev, t_next)
+        janelas = {"Preparo": (t_prep, t_ini), "Descida": (t_ini, t_pk), "Subida": (t_pk, t_fim)}
+        for fase, (a, b) in janelas.items():
+            w = (t >= a) & (t <= b)
+            if w.sum() < 3:
+                continue
+            lin = dict(repeticao=int(r.repeticao), fase=fase, inicio_s=a, fim_s=b, duracao_s=b - a)
+            fl = scel[w]
+            if fase != "Preparo":
+                lin["amplitude_flexao_cel"] = float(abs(fl[-1] - fl[0]))
+                vel = np.gradient(scel, 1 / FS)[w]
+                lin["velocidade_media_cel"] = float(lin["amplitude_flexao_cel"] / max(b - a, 1e-6))
+                lin["velocidade_pico_cel"] = float(np.nanmax(np.abs(vel)))
+                if tem_k:
+                    flk = s_["flex_kinem"][w]
+                    lin["amplitude_flexao_kinem"] = float(abs(flk[-1] - flk[0]))
+                    lin["duracao_celular_s"] = float((t[cel_pk] - t[cel_ini]) if fase == "Descida" else (t[cel_fim] - t[cel_pk]))
+            else:
+                lin["flexao_media_cel"] = float(np.nanmean(fl))
+            if "valgo_cel" in s_:
+                vc = s_["valgo_cel"][w]; lin["valgo_pico_cel"] = float(vc[np.nanargmax(np.abs(vc))])
+                vk = s_["valgo_kinem"][w]; lin["valgo_pico_kinem"] = float(vk[np.nanargmax(np.abs(vk))])
+            if l5 is not None and l5["ok"][w].any():
+                wl = w & l5["ok"]
+                sag = l5["sag"][wl]; fro = l5["fro"][wl]
+                lin["tronco_anterior_max"] = float(np.nanmax(sag) - np.nanmin(sag)) if fase == "Preparo" else float(np.nanmax(sag))
+                lin["tronco_lateral_max"] = float(np.nanmax(np.abs(fro - np.nanmedian(fro))))
+            linhas.append(lin)
+        fim_anterior = t_fim
+    df = pd.DataFrame(linhas)
+    if df.empty:
+        return df, df
+    num = [c for c in df.columns if c not in ("repeticao", "fase", "inicio_s", "fim_s")]
+    resumo = df.groupby("fase", sort=False)[num].agg(["mean", "std"])
+    resumo.columns = [f"{a} ({'média' if b == 'mean' else 'DP'})" for a, b in resumo.columns]
+    return df, resumo.reset_index()
+
+
+# ───────────────────────────────────────────────────────────── dados brutos (para visualização)
+def brutos(pasta: str) -> dict:
+    """Sinais brutos de cada arquivo, sem sincronização nem filtro."""
+    out = {}
+    if _tem(pasta, "kinem"):
+        kin, _, _ = pl.find_files(pasta, NOME)
+        t, T, C, M, L = pl.load_kinem(kin)
+        out["Kinem — posição vertical dos marcadores (m)"] = dict(t=t, series={"L5": L[:, 2], "Trocânter": T[:, 2], "Côndilo": C[:, 2], "Maléolo": M[:, 2]})
+    for seg, rot in [("coxa", "Coxa"), ("perna", "Perna"), ("l5", "L5")]:
+        if _tem(pasta, f"{seg}_acc") and _tem(pasta, f"{seg}_gyr"):
+            tp, A, G = pl.load_phone(os.path.join(pasta, _DESTINO[f"{seg}_acc"]), os.path.join(pasta, _DESTINO[f"{seg}_gyr"]))
+            out[f"{rot} — acelerômetro (m/s²)"] = dict(t=tp, series={e: A[:, i] for i, e in enumerate("XYZ")})
+            out[f"{rot} — giroscópio (rad/s)"] = dict(t=tp, series={e: G[:, i] for i, e in enumerate("XYZ")})
+    return out
 
 
 # ───────────────────────────────────────────────────────────── saídas
@@ -380,5 +486,8 @@ def excel(res: dict) -> bytes:
         res["resumo"].round(2).to_excel(w, sheet_name="Resumo", index=False)
         res["repeticoes"].round(2).to_excel(w, sheet_name="Por_repeticao", index=False)
         pd.DataFrame(res["qualidade"], columns=["Item", "Valor", "OK"]).to_excel(w, sheet_name="Qualidade", index=False)
+        if res.get("fases") is not None and not res["fases"].empty:
+            res["fases"].round(2).to_excel(w, sheet_name="Fases", index=False)
+            res["fases_resumo"].round(2).to_excel(w, sheet_name="Fases_resumo", index=False)
         pd.DataFrame([res["parametros"] | {"modo": res["modo"]}]).to_excel(w, sheet_name="Parametros", index=False)
     return buf.getvalue()

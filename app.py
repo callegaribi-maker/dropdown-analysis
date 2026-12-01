@@ -62,6 +62,8 @@ NOMES_COLUNAS = {
     "velocidade_media_cel": "Velocidade média — celular (°/s)", "velocidade_pico_cel": "Velocidade de pico — celular (°/s)",
     "valgo_pico_cel": "Pico de valgo — celular (°)", "valgo_pico_kinem": "Pico de valgo — cinemetria (°)",
     "tronco_anterior_max": "Inclinação anterior do L5 (°)", "tronco_lateral_max": "Inclinação lateral do L5 (°)",
+    "l5_desce_cm": "Descida do L5 — cinemetria (cm)", "l5_lateral_cm": "Deslocamento lateral do L5 — cinemetria (cm)",
+    "l5_vertical_cm": "Deslocamento vertical do L5 — cinemetria (cm)",
 }
 
 
@@ -186,25 +188,38 @@ for col, (nome, d) in zip(cols, s["sinc"].items()):
 # ══════════════════════════════════════════════ 3 · registro completo
 st.header("3 · Registro completo")
 reps = res["repeticoes"]
-fig = go.Figure()
-if s.get("plat"):
-    fig.add_vrect(x0=s["plat"][0], x1=s["plat"][1], fillcolor="rgba(150,150,150,0.15)", line_width=0,
-                  annotation_text="platô", annotation_position="top left")
-fig.add_vrect(x0=reps.t.min() - 3, x1=reps.t.max() + 3, fillcolor="rgba(31,78,121,0.07)", line_width=0,
-              annotation_text="fase de teste", annotation_position="top left")
+tem_l5k = "l5_vert" in s
+tem_l5c = res["l5"] is not None
+paineis = ["Flexão do joelho (°) — sem correção"]
+if tem_l5k: paineis += ["L5 (cinemetria) — deslocamento vertical (cm, zero em pé; negativo = desce)",
+                        "L5 (cinemetria) — deslocamento lateral (cm; + = para o lado da perna de apoio)"]
+if tem_l5c: paineis += ["L5 (celular) — inclinação anterior do tronco (°)"]
+fig = make_subplots(rows=len(paineis), cols=1, shared_xaxes=True, subplot_titles=paineis, vertical_spacing=0.06)
+for rr in range(1, len(paineis) + 1):
+    if s.get("plat"):
+        fig.add_vrect(x0=s["plat"][0], x1=s["plat"][1], fillcolor="rgba(150,150,150,0.15)", line_width=0, row=rr, col=1)
+    fig.add_vrect(x0=reps.t.min() - 3, x1=reps.t.max() + 3, fillcolor="rgba(31,78,121,0.07)", line_width=0, row=rr, col=1)
 if "flex_kinem_bruto" in s:
-    tt, y = reduzir(t, s["flex_kinem_bruto"]); fig.add_trace(go.Scatter(x=tt, y=y, name="cinemetria", line=dict(color=KC, width=1.6)))
+    tt, y = reduzir(t, s["flex_kinem_bruto"]); fig.add_trace(go.Scatter(x=tt, y=y, name="cinemetria", line=dict(color=KC, width=1.6)), row=1, col=1)
 tt, y = reduzir(t, np.where(s["valid"], s["flex_cel_bruto"], np.nan))
-fig.add_trace(go.Scatter(x=tt, y=y, name="celulares", line=dict(color=CC, width=1.6)))
+fig.add_trace(go.Scatter(x=tt, y=y, name="celulares", line=dict(color=CC, width=1.6)), row=1, col=1)
 ref_pk = s["flex_kinem_bruto"] if "flex_kinem_bruto" in s else s["flex_cel_bruto"]
 for usada, simb, nome in [(True, "triangle-down", "repetição usada"), (False, "x", "repetição não usada")]:
-    rr = reps[reps.usada == usada]
-    if len(rr):
-        fig.add_trace(go.Scatter(x=rr.t, y=np.interp(rr.t, t, np.nan_to_num(ref_pk)) + 4, mode="markers",
-                                 marker=dict(symbol=simb, size=11, color="#333"), name=nome))
-fig.update_layout(height=380, margin=dict(l=10, r=10, t=30, b=30), xaxis_title="tempo (s)",
-                  yaxis_title="flexão do joelho (°) — sem correção", legend=dict(orientation="h", y=1.1))
+    rr_ = reps[reps.usada == usada]
+    if len(rr_):
+        fig.add_trace(go.Scatter(x=rr_.t, y=np.interp(rr_.t, t, np.nan_to_num(ref_pk)) + 4, mode="markers",
+                                 marker=dict(symbol=simb, size=11, color="#333"), name=nome), row=1, col=1)
+row = 1
+if tem_l5k:
+    row += 1; tt, y = reduzir(t, s["l5_vert"]); fig.add_trace(go.Scatter(x=tt, y=y, name="L5 — cinemetria", line=dict(color=L5C, width=1.6)), row=row, col=1)
+    row += 1; tt, y = reduzir(t, s["l5_ml"]); fig.add_trace(go.Scatter(x=tt, y=y, showlegend=False, line=dict(color=L5C, width=1.6)), row=row, col=1)
+if tem_l5c:
+    row += 1; tt, y = reduzir(t, np.where(res["l5"]["ok"], res["l5"]["sag"], np.nan))
+    fig.add_trace(go.Scatter(x=tt, y=y, name="L5 — celular", line=dict(color="#7a4fa0", width=1.6)), row=row, col=1)
+fig.update_layout(height=230 * len(paineis) + 60, margin=dict(l=10, r=10, t=50, b=30), legend=dict(orientation="h", y=1.04))
+fig.update_xaxes(title_text="tempo (s)", row=len(paineis), col=1)
 st.plotly_chart(fig, width="stretch")
+st.caption("Faixa cinza: platô (calibração). Faixa azul: fase de teste. O celular do L5 só aparece se a sincronização dele com o celular da coxa for confiável.")
 
 # ══════════════════════════════════════════════ 4 · análise das repetições
 st.header("4 · Análise das repetições")
@@ -226,6 +241,8 @@ def _v(col, fmt="{:.1f}°"):
 quadro = pd.DataFrame([
     ["Joelho medial (valgo)", "Pico de valgo do joelho", _v("valgo_cel", "{:+.1f}°"), ind.REFERENCIA_PILOTO["Pico de valgo do joelho (°)"]],
     ["Profundidade da descida", "Pico de flexão do joelho", _v("flex_cel"), ind.REFERENCIA_PILOTO["Pico de flexão do joelho (°)"]],
+    ["Profundidade da descida (corpo)", "Descida do L5 — cinemetria", _v("l5_desce_cm", "{:.1f} cm"), ind.REFERENCIA_PILOTO["Descida do L5 — cinemetria (cm)"]],
+    ["Pelve desloca para o lado", "Deslocamento lateral do L5 — cinemetria", _v("l5_lateral_cm", "{:+.1f} cm"), ind.REFERENCIA_PILOTO["Deslocamento lateral do L5 — cinemetria (cm)"]],
     ["Tronco inclinado (frente)", "Inclinação anterior do L5", _v("tronco_anterior"), ind.REFERENCIA_PILOTO["Inclinação anterior do L5 (°)"]],
     ["Tronco/pelve inclinados (lado)", "Inclinação lateral do L5", _v("tronco_lateral", "{:+.1f}°" if orient else "{:.1f}°"), ind.REFERENCIA_PILOTO["Inclinação lateral do L5 (°)"]],
     ["Apoio instável", "Oscilação lateral do L5", _v("oscilacao_lateral", "{:.2f} m/s²"), ind.REFERENCIA_PILOTO["Oscilação lateral do L5 (m/s²)"]],
@@ -296,5 +313,6 @@ with st.expander("ℹ️ Como os valores são calculados"):
 - **Celulares:** eixo de flexão por componentes principais do giroscópio; inclinação de cada segmento por filtro complementar (flexão) ou só pelo acelerômetro (plano frontal e L5).
 - **Todos os sinais:** passa-baixa de 1 Hz. Flexão zerada em pé antes das repetições e multiplicada pelo fator de escala; valgo e L5 zerados antes de cada descida.
 - **Repetições:** as N mais consistentes pela excursão de flexão — nunca escolhidas pela concordância com o celular.
+- **L5 na cinemetria:** marcador de L5 em centímetros, zerado em pé antes das repetições. Vertical: quanto o corpo desce. Lateral: ao longo da linha L5→trocânter (+ = para o lado da perna de apoio), zerado antes de cada descida.
 - **Fases:** limiar de 10% da excursão para início da descida e fim da subida; preparo = até 3 s parado antes da descida.
 """)

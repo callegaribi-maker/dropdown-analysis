@@ -76,6 +76,13 @@ def bonito(df: pd.DataFrame) -> pd.DataFrame:
     return out.rename(columns=novas)
 
 
+def feito(texto: str):
+    """Caixa 'O que foi feito nesta etapa'."""
+    st.markdown(f"<div style='background:#F2EFEA;border-left:4px solid {_COR_PRIMARIA};padding:0.6rem 0.9rem;"
+                f"margin:0.2rem 0 1rem 0;font-size:0.92rem;border-radius:4px'><b>O que foi feito:</b><br>{texto}</div>",
+                unsafe_allow_html=True)
+
+
 def reduzir(t, *ys, n=5000):
     passo = max(1, len(t) // n)
     return (t[::passo],) + tuple(y[::passo] for y in ys)
@@ -134,6 +141,10 @@ pasta = st.session_state.pasta
 
 # ══════════════════════════════════════════════ 1 · dados brutos
 st.header("1 · Dados brutos")
+feito("• <b>Nada foi filtrado nem sincronizado.</b> Cada arquivo aparece no próprio tempo dele (zero = primeira amostra).<br>"
+      "• Celulares: valores exatamente como gravados (acelerômetro em m/s², giroscópio em rad/s), na taxa original do aparelho.<br>"
+      "• Kinem: posição vertical de cada marcador; só foi reamostrado para 100 Hz e as falhas curtas de marcador foram preenchidas por interpolação linear.<br>"
+      "• Sem remoção de tendência (detrend) em nenhuma etapa do app.")
 if st.toggle("👁 Mostrar sinais brutos (sem sincronização nem filtro)", value=False):
     @st.cache_data(show_spinner=False)
     def _brutos(_pasta, _assin):
@@ -151,6 +162,15 @@ if st.toggle("👁 Mostrar sinais brutos (sem sincronização nem filtro)", valu
 
 # ══════════════════════════════════════════════ 2 · sincronização
 st.header("2 · Sincronização")
+feito("• <b>Reamostragem:</b> todos os sinais em 100 Hz, na grade de tempo do Kinem.<br>"
+      "• <b>Pré-filtro dos celulares:</b> passa-baixa Butterworth de 2ª ordem, 10 Hz, sem atraso (tira ruído de alta frequência).<br>"
+      "• <b>Atraso de cada celular:</b> correlação cruzada da velocidade angular do segmento — no Kinem, calculada pela orientação coxa (trocânter→côndilo) e perna (côndilo→maléolo); no celular, pela norma do giroscópio. "
+      "Antes da correlação, picos isolados de marcador são atenuados (mediana móvel de 11 amostras + corte no percentil 98). "
+      "Depois, ajuste fino (±1,5 s) com a velocidade angular sagital, com sinal.<br>"
+      "• <b>Arquivos trocados:</b> se o celular da 'coxa' combina melhor com a perna (e vice-versa), os dois são trocados automaticamente.<br>"
+      "• <b>L5:</b> sincronizado pelo celular da coxa (acelerômetro e giroscópio separadamente; os dois atrasos precisam concordar em menos de 0,2 s).<br>"
+      "• Sem Kinem: o celular da perna é sincronizado pelo da coxa.<br>"
+      "• <b>Gráfico de conferência:</b> as duas velocidades angulares já alinhadas, com passa-baixa de 3 Hz e normalizadas pelo próprio máximo, só para visualização.")
 if st.button("🔗 Sincronizar e analisar", type="primary"):
     with st.spinner("Sincronizando e analisando…"):
         try:
@@ -187,6 +207,13 @@ for col, (nome, d) in zip(cols, s["sinc"].items()):
 
 # ══════════════════════════════════════════════ 3 · registro completo
 st.header("3 · Registro completo")
+feito("• <b>Flexão do joelho — cinemetria:</b> ângulo 3D entre coxa e perna; passa-baixa de 6 Hz (2ª ordem) e depois o filtro final de 1 Hz (Butterworth 4ª ordem, sem atraso). "
+      "Sem zero: o valor absoluto inclui o desalinhamento dos marcadores (por isso em pé não dá 0°).<br>"
+      "• <b>Flexão do joelho — celulares:</b> inclinação da coxa e da perna por filtro complementar (98% giroscópio integrado + 2% acelerômetro; o acelerômetro corrige a deriva do giroscópio, por isso não há detrend), "
+      "joelho = coxa − perna, zero nos 2 primeiros segundos, filtro final de 1 Hz. <b>Ainda sem o fator de escala.</b><br>"
+      "• <b>L5 — cinemetria:</b> posição do marcador em cm, filtro final de 1 Hz. Vertical com zero em pé antes das repetições; lateral projetada na linha L5→trocânter.<br>"
+      "• <b>L5 — celular:</b> inclinação pelo acelerômetro com passa-baixa de 1 Hz (2ª ordem), em relação à postura em pé; a direção 'anterior' é a direção em que o tronco mais inclina.<br>"
+      "• <b>Repetições:</b> picos de flexão da cinemetria (ou do celular, sem Kinem) a partir de 5 s após o platô, com proeminência de 15° e excursão maior que 20°; o primeiro pico isolado é descartado.")
 reps = res["repeticoes"]
 tem_l5k = "l5_vert" in s
 tem_l5c = res["l5"] is not None
@@ -223,6 +250,12 @@ st.caption("Faixa cinza: platô (calibração). Faixa azul: fase de teste. O cel
 
 # ══════════════════════════════════════════════ 4 · análise das repetições
 st.header("4 · Análise das repetições")
+feito("• <b>Zero em pé:</b> flexão zerada no segundo mais parado dentro dos 8 s antes da primeira repetição (mesma janela nos dois métodos).<br>"
+      "• <b>Fator de escala:</b> flexão do celular multiplicada pelo fator (padrão 0,894, do estudo piloto).<br>"
+      "• <b>Valgo, inclinação da perna, deslocamento lateral do L5 e inclinação do L5:</b> zerados de novo antes de cada descida (mediana entre 2,5 e 1,8 s antes do pico), para tirar deriva lenta.<br>"
+      "• <b>Valores por repetição:</b> pico de flexão e de valgo em ±0,6 s em torno do pico; excursão = pico − menor valor nos 2,5 s anteriores; descida do L5 = menor posição vertical em ±0,8 s.<br>"
+      "• <b>Repetições usadas:</b> as N com excursão de flexão mais próxima da mediana, escolhidas só pela referência — nunca pela concordância com o celular.<br>"
+      "• Todos os sinais já passaram pelo filtro final de 1 Hz.")
 u = reps[reps.usada]
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Pico de flexão do joelho", f"{u.flex_cel.mean():.1f}°")
@@ -259,13 +292,15 @@ st.dataframe(bonito(reps.round(1)), hide_index=True, width="stretch")
 
 # ══════════════════════════════════════════════ 5 · fases
 st.header("5 · Fases: preparo, descida e subida")
+feito("• Fases definidas na curva de flexão já filtrada (1 Hz) e zerada: cinemetria quando houver; senão, celular.<br>"
+      f"• <b>Início da descida:</b> quando a flexão passa {int(ind.LIMIAR_FASE * 100)}% da excursão acima do vale anterior. <b>Fim da subida:</b> quando volta a esse nível.<br>"
+      "• <b>Preparo:</b> trecho contínuo abaixo do limiar logo antes da descida (até 3 s). Entre repetições seguidas ele é curto.<br>"
+      "• <b>Velocidade:</b> derivada da flexão do celular. <b>Duração pelo celular:</b> as mesmas fases detectadas na curva do celular, para comparar o tempo com a cinemetria.<br>"
+      "• Por fase: amplitude e velocidade de flexão, pico de valgo, deslocamento do L5 e inclinação do tronco.")
 fz, fr = res["fases"], res["fases_resumo"]
 if fz is None or fz.empty:
     st.info("Não foi possível dividir as fases nesta coleta.")
 else:
-    st.caption("Pela curva de flexão do joelho (cinemetria quando houver; senão, celular). **Descida:** do início da flexão "
-               f"(subida de {int(ind.LIMIAR_FASE * 100)}% da excursão acima do vale) até o pico. **Subida:** do pico até voltar "
-               f"a {int(ind.LIMIAR_FASE * 100)}% da excursão. **Preparo:** parado em pé antes da descida (até 3 s, a partir do fim da repetição anterior).")
     tem_l5 = res["l5"] is not None
     linhas = 3 if ("valgo_cel" in s and tem_l5) else (2 if ("valgo_cel" in s or tem_l5) else 1)
     titulos = ["Flexão do joelho (°) — zero em pé, com fator de escala"]
@@ -300,6 +335,8 @@ else:
 
 # ══════════════════════════════════════════════ 6 · exportar
 st.header("6 · Exportar")
+feito("• Excel com as abas Resumo, Por_repeticao, Qualidade, Fases, Fases_resumo e Parametros (valores arredondados em 2 casas).<br>"
+      "• Figura da fase de teste em PNG, 200 dpi.")
 png = io.BytesIO(); fig_mpl.savefig(png, dpi=200, bbox_inches="tight")
 d1, d2 = st.columns(2)
 d1.download_button("📥 Excel com os resultados (inclui fases)", ind.excel(res), "step_down_resultados.xlsx",

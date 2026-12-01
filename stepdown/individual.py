@@ -441,9 +441,10 @@ def brutos(pasta: str) -> dict:
         out["Kinem — posição vertical dos marcadores (m)"] = dict(t=t, series={"L5": L[:, 2], "Trocânter": T[:, 2], "Côndilo": C[:, 2], "Maléolo": M[:, 2]})
     for seg, rot in [("coxa", "Coxa"), ("perna", "Perna"), ("l5", "L5")]:
         if _tem(pasta, f"{seg}_acc") and _tem(pasta, f"{seg}_gyr"):
-            tp, A, G = pl.load_phone(os.path.join(pasta, _DESTINO[f"{seg}_acc"]), os.path.join(pasta, _DESTINO[f"{seg}_gyr"]))
-            out[f"{rot} — acelerômetro (m/s²)"] = dict(t=tp, series={e: A[:, i] for i, e in enumerate("XYZ")})
-            out[f"{rot} — giroscópio (rad/s)"] = dict(t=tp, series={e: G[:, i] for i, e in enumerate("XYZ")})
+            for papel, rot2 in [("acc", "acelerômetro (m/s²)"), ("gyr", "giroscópio (rad/s)")]:
+                d = pd.read_csv(os.path.join(pasta, _DESTINO[f"{seg}_{papel}"]))
+                tt = (d.TempoMs.values - d.TempoMs.values[0]) / 1000
+                out[f"{rot} — {rot2}"] = dict(t=tt, series={e: d[e].values for e in "XYZ"})
     return out
 
 

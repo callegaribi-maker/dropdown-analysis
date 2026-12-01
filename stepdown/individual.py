@@ -33,6 +33,8 @@ REFERENCIA_PILOTO = {
     "Inclinação anterior do L5 (°)": "5 a 21",
     "Inclinação lateral do L5 (°)": "1 a 4",
     "Oscilação lateral do L5 (m/s²)": "0,2 a 0,4",
+    "Descida do L5 — cinemetria (cm)": "7,6 a 13,5",
+    "Deslocamento lateral do L5 — cinemetria (cm)": "−5,4 a +2,7",
 }
 
 
@@ -197,6 +199,13 @@ def _modo_validacao(pasta, n_rep, fator, orient_padrao, lado):
                            exc_kinem=float(np.nanmax(kf[w]) - np.nanmin(kf[wb])), exc_cel=float(np.nanmax(pfc[w]) - np.nanmin(pfc[wb])),
                            valgo_kinem=am(kv), valgo_cel=am(pv), incl_perna_kinem=am(ks), incl_perna_cel=am(ps)))
     reps = pd.DataFrame(linhas)
+    # marcador de L5 (cinemetria): deslocamento vertical (zero em pé) e lateral (+ = para o lado da perna de apoio)
+    lat = (T - L).mean(0); lat[2] = 0; ml = lat / np.linalg.norm(lat)
+    l5_vert = pl.lp_final(100 * (L[:, 2] - np.nanmedian(L[w0, 2])))
+    l5_ml = pl.lp_final(100 * ((L - np.nanmedian(L[w0], axis=0)) @ ml))
+    l5_ml_d = _rezero_por_descida(t, l5_ml, cyc)
+    reps["l5_desce_cm"] = [float(-np.nanmin(l5_vert[(t > tc - .8) & (t < tc + .8)])) for tc in reps.t]
+    reps["l5_lateral_cm"] = [float(l5_ml_d[(t > tc - 1.5) & (t < tc + .8)][np.nanargmax(np.abs(l5_ml_d[(t > tc - 1.5) & (t < tc + .8)]))]) for tc in reps.t]
     sel = _mais_consistentes(reps.exc_kinem, n_rep); reps["usada"] = reps.index.isin(sel)
     # qualidade
     m = (t > cyc.min() - 3) & (t < cyc.max() + 3)
@@ -228,7 +237,8 @@ def _modo_validacao(pasta, n_rep, fator, orient_padrao, lado):
         sinc[seg] = dict(ref=pl.lp(np.nan_to_num(wref), 3), cel=pl.lp(np.nan_to_num(np.degrees(np.linalg.norm(Gi_, axis=1))), 3),
                          ref_nome="cinemetria (velocidade angular do segmento)", atraso=lag_)
     serie = dict(t=t, valid=v, flex_kinem_bruto=K["flex"], flex_cel_bruto=P["flex"], flex_kinem=kf, flex_cel=pfc,
-                 valgo_kinem=kv, valgo_cel=pv, incl_kinem=ks, incl_cel=ps, plat=K["plat"], sinc=sinc)
+                 valgo_kinem=kv, valgo_cel=pv, incl_kinem=ks, incl_cel=ps, plat=K["plat"], sinc=sinc,
+                 l5_vert=l5_vert, l5_ml=l5_ml, l5_ml_d=l5_ml_d)
     return reps, qual, serie, l5
 
 
@@ -323,7 +333,8 @@ def analisar(pasta: str, n_rep: int = 4, fator: float = FATOR_PADRAO, l5_orienta
     nomes = [("flex_cel", "Pico de flexão do joelho (°)"), ("exc_cel", "Excursão de flexão (°)"),
              ("valgo_cel", "Pico de valgo do joelho (°)"), ("tronco_anterior", "Inclinação anterior do L5 (°)"),
              ("tronco_lateral", "Inclinação lateral do L5 (°)"), ("rotacao_L5", "Rotação do L5 (°)"),
-             ("oscilacao_lateral", "Oscilação lateral do L5 (m/s²)")]
+             ("oscilacao_lateral", "Oscilação lateral do L5 (m/s²)"),
+             ("l5_desce_cm", "Descida do L5 — cinemetria (cm)"), ("l5_lateral_cm", "Deslocamento lateral do L5 — cinemetria (cm)")]
     resumo = []
     for col, nome in nomes:
         if col in u and u[col].notna().any():
@@ -401,6 +412,9 @@ def fases(res: dict):
             if "valgo_cel" in s_:
                 vc = s_["valgo_cel"][w]; lin["valgo_pico_cel"] = float(vc[np.nanargmax(np.abs(vc))])
                 vk = s_["valgo_kinem"][w]; lin["valgo_pico_kinem"] = float(vk[np.nanargmax(np.abs(vk))])
+            if "l5_vert" in s_:
+                lv = s_["l5_vert"][w]; lin["l5_vertical_cm"] = float(lv[-1] - lv[0]) if fase != "Preparo" else float(np.nanmax(lv) - np.nanmin(lv))
+                lm = s_["l5_ml_d"][w]; lin["l5_lateral_cm"] = float(lm[np.nanargmax(np.abs(lm))])
             if l5 is not None and l5["ok"][w].any():
                 wl = w & l5["ok"]
                 sag = l5["sag"][wl]; fro = l5["fro"][wl]
